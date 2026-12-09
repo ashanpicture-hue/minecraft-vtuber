@@ -124,7 +124,7 @@ function buildPart(def, skin, opts) {
     }
   }
 
-  // ---- Outer layer (hat / jacket / sleeves / trousers).
+  // ---- Outer layer (hat / jacket / sleeves / trousers) with greedy run merging when solid.
   if (opts.showOuter) {
     const [ou, ov] = def.outer.map((v) => v * s);
     const t = opts.outerThickness;
@@ -132,6 +132,45 @@ function buildPart(def, skin, opts) {
     for (const f of specs) {
       const a1 = (f.axis + 1) % 3, a2 = (f.axis + 2) % 3;
       const surface = P0[f.axis] + (f.sign > 0 ? dims[f.axis] : 0);
+      const canGreedy = opts.outerStyle === 'voxel' && vs > 0.999 && opts.splitY === undefined;
+      if (canGreedy) {
+        const used = new Uint8Array(f.cols * f.rows);
+        for (let j = 0; j < f.rows; j++) {
+          for (let i = 0; i < f.cols; i++) {
+            const idx = j * f.cols + i;
+            if (used[idx]) continue;
+            const [r, g, b, a] = px(ou + f.su + i, ov + f.sv + j);
+            if (a < 128) continue;
+            const key = (r << 16) | (g << 8) | b;
+            let w = 1;
+            while (i + w < f.cols && !used[j * f.cols + i + w]) {
+              const [nr, ng, nb, na] = px(ou + f.su + i + w, ov + f.sv + j);
+              if (na < 128 || ((nr << 16) | (ng << 8) | nb) !== key) break;
+              w++;
+            }
+            let h = 1;
+            outerH: while (j + h < f.rows) {
+              for (let k = 0; k < w; k++) {
+                const nIdx = (j + h) * f.cols + i + k;
+                if (used[nIdx]) break outerH;
+                const [nr, ng, nb, na] = px(ou + f.su + i + k, ov + f.sv + j + h);
+                if (na < 128 || ((nr << 16) | (ng << 8) | nb) !== key) break outerH;
+              }
+              h++;
+            }
+            for (let dj = 0; dj < h; dj++) for (let di = 0; di < w; di++) used[(j + dj) * f.cols + i + di] = 1;
+            const c0 = f.cell(i, j), c1 = f.cell(i + w - 1, j + h - 1);
+            const c = [0, 1, 2].map((ax) => P0[ax] + ((c0[ax] + c1[ax]) * 0.5 + 0.5) * e);
+            c[f.axis] = surface + f.sign * t / 2;
+            const hs = [0, 0, 0];
+            hs[f.axis] = t / 2;
+            hs[a1] = (Math.abs(c1[a1] - c0[a1]) + 1) * e * 0.5;
+            hs[a2] = (Math.abs(c1[a2] - c0[a2]) + 1) * e * 0.5;
+            buf.box(c, hs, srgb(r, g, b));
+          }
+        }
+        continue;
+      }
       for (let j = 0; j < f.rows; j++) for (let i = 0; i < f.cols; i++) {
         const [r, g, b, a] = px(ou + f.su + i, ov + f.sv + j);
         if (a < 128) continue;
@@ -196,6 +235,18 @@ export class Avatar {
     g.head.position.set(0, 12, 0);
     this.root.add(g.rightLeg, g.leftLeg, g.torso);
     g.torso.add(g.body, g.rightArm, g.leftArm, g.head);
+
+    this.capePivot = new THREE.Group();
+    this.capePivot.position.set(0, 12, -2.2);
+    g.torso.add(this.capePivot);
+    this.capeMesh = null;
+
+    this.heldPivot = new THREE.Group();
+    this.heldPivot.position.set(0, -9.5, 2.2);
+    g.rightArm.add(this.heldPivot);
+    this.heldMesh = null;
+    this.damageT = 0;
+
     this.meshes = {};
     this.faceCache = new Map();
     this.faceKey = null;
@@ -249,10 +300,61 @@ export class Avatar {
       this.meshes[name] = mesh;
       this.groups[name].add(mesh);
     }
-    this.setFace({ eyeR: false, eyeL: false, mouth: 0 });
+    this.setFace({ eyeR: false, eyeL: false, mouth: 0, expr: settings.face.expression });
     this.applyMaterial(settings);
+    this.rebuildCape(m.cape);
+    this.rebuildHeldItem(m.heldItem);
     this.groups.rightLeg.visible = this.groups.leftLeg.visible = m.showLegs;
     this.root.scale.setScalar(m.scale);
+  }
+
+  rebuildCape(enabled) {
+    if (this.capeMesh) { this.capeMesh.geometry.dispose(); this.capePivot.remove(this.capeMesh); this.capeMesh = null; }
+    this.capePivot.visible = !!enabled;
+    if (!enabled) return;
+    const gb = new GeoBuffer();
+    const dark = srgb(18, 22, 30), trim = srgb(78, 203, 152), inner = srgb(28, 34, 46);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 10; x++) {
+        const edge = x === 0 || x === 9 || y === 0 || y === 15;
+        const emblem = (x >= 4 && x <= 5 && y >= 5 && y <= 10) || (y >= 7 && y <= 8 && x >= 3 && x <= 6);
+        const col = emblem ? trim : edge ? dark : inner;
+        gb.box([x - 4.5, -y - 0.5, -0.4], [0.5, 0.5, 0.35], col);
+      }
+    }
+    this.capeMesh = new THREE.Mesh(gb.toGeometry(), this.material);
+    this.capeMesh.castShadow = this.capeMesh.receiveShadow = true;
+    this.capePivot.add(this.capeMesh);
+  }
+
+  rebuildHeldItem(kind) {
+    if (this.heldMesh) { this.heldMesh.geometry.dispose(); this.heldPivot.remove(this.heldMesh); this.heldMesh = null; }
+    if (!kind || kind === 'none') return;
+    const gb = new GeoBuffer();
+    const wood = srgb(110, 74, 42), iron = srgb(200, 210, 220), diamond = srgb(78, 225, 215);
+    const dark = srgb(26, 30, 38), mint = srgb(78, 203, 152), ember = srgb(255, 185, 70);
+    if (kind === 'sword') {
+      for (let i = 0; i < 4; i++) gb.box([0, i * 0.8, i * 0.6], [0.45, 0.45, 0.45], wood);
+      for (let i = -2; i <= 2; i++) gb.box([i * 0.7, 3.2, 2.4 - Math.abs(i) * 0.2], [0.45, 0.45, 0.45], diamond);
+      for (let i = 1; i <= 8; i++) gb.box([0, 3.2 + i * 0.85, 2.4 + i * 0.85], [0.48, 0.48, 0.48], diamond);
+    } else if (kind === 'pickaxe') {
+      for (let i = 0; i < 9; i++) gb.box([0, i * 0.85, i * 0.65], [0.45, 0.45, 0.45], wood);
+      for (let i = -3; i <= 3; i++) gb.box([i * 0.85, 7.2 - Math.abs(i) * 0.35, 5.4], [0.48, 0.48, 0.48], diamond);
+    } else if (kind === 'mic') {
+      for (let i = 0; i < 5; i++) gb.box([0, i * 0.8, i * 0.5], [0.45, 0.45, 0.45], dark);
+      gb.box([0, 4.6, 2.9], [1.1, 1.1, 1.1], iron);
+      gb.box([0, 4.6, 2.9], [1.2, 0.25, 1.2], mint);
+    } else if (kind === 'torch') {
+      for (let i = 0; i < 6; i++) gb.box([0, i * 0.85, i * 0.5], [0.5, 0.5, 0.5], wood);
+      gb.box([0, 5.4, 3.2], [0.65, 0.7, 0.65], ember);
+    }
+    this.heldMesh = new THREE.Mesh(gb.toGeometry(), this.material);
+    this.heldMesh.castShadow = true;
+    this.heldPivot.add(this.heldMesh);
+  }
+
+  triggerDamage() {
+    this.damageT = 0.35;
   }
 
   applyMaterial(settings) {
@@ -274,7 +376,8 @@ export class Avatar {
   }
 
   setFace(state) {
-    const key = `${+!!state.eyeR}${+!!state.eyeL}${state.mouth | 0}`;
+    const expr = state.expr || 'none';
+    const key = `${+!!state.eyeR}${+!!state.eyeL}${state.mouth | 0}:${expr}`;
     if (key === this.faceKey || !this.meshes.head) return;
     let geo = this.faceCache.get(key);
     if (!geo) {
@@ -330,7 +433,20 @@ export class Avatar {
       if (arm && arm.w > 0.001 && arm.qe) bone.quaternion.slerp(arm.qe, arm.w);
     }
 
-    this.setFace({ eyeR: pose.blinkR, eyeL: pose.blinkL, mouth: pose.mouthLevel });
+    this.setFace({ eyeR: pose.blinkR, eyeL: pose.blinkL, mouth: pose.mouthLevel, expr: pose.expr || settings.face.expression });
+
+    if (this.capePivot.visible) {
+      const sway = Math.sin(t * 2.1) * 0.06 + Math.abs(pose.lean) * 0.8 + talk * 0.08;
+      this.capePivot.rotation.set(0.14 + sway, -pose.headYaw * 0.15, -pose.lean * 0.5);
+    }
+    if (this.damageT > 0) {
+      this.damageT = Math.max(0, this.damageT - 0.016);
+      this.material.emissive.setHex(0xff2222);
+      this.material.emissiveIntensity = this.damageT * 1.4;
+      g.torso.rotation.x -= this.damageT * 0.5;
+    } else if (this.material.emissiveIntensity > 0) {
+      this.material.emissiveIntensity = 0;
+    }
   }
 
   /** Place the nametag in world space. Must run after update() and before render(). */

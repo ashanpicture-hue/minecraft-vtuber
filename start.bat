@@ -28,5 +28,15 @@ if defined BROWSER (
 ) else (
   start "" %URL%
 )
-node server.js
+if exist "D:\rust\target\release\mcvt-server.exe" (
+  "D:\rust\target\release\mcvt-server.exe"
+) else if exist "%~dp0target\release\mcvt-server.exe" (
+  "%~dp0target\release\mcvt-server.exe"
+) else (
+  where cargo >nul 2>nul && (
+    cargo run --release -p mcvt-server
+  ) || (
+    node server.js
+  )
+)
 pause

@@ -179,10 +179,44 @@ export class FaceTracker {
   }
 }
 
+class OneEuroFilter {
+  constructor(minCutoff = 1.5, beta = 0.08, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.xPrev = null;
+    this.dxPrev = 0;
+  }
+  reset() { this.xPrev = null; this.dxPrev = 0; }
+  alpha(cutoff, dt) {
+    const tau = 1 / (2 * Math.PI * Math.max(1e-4, cutoff));
+    return 1 / (1 + tau / Math.max(1e-4, dt));
+  }
+  filter(x, dt) {
+    if (this.xPrev === null) { this.xPrev = x; this.dxPrev = 0; return x; }
+    const d = Math.max(1e-4, dt);
+    const dx = (x - this.xPrev) / d;
+    const ad = this.alpha(this.dCutoff, d);
+    const dxHat = ad * dx + (1 - ad) * this.dxPrev;
+    const cutoff = this.minCutoff + this.beta * Math.abs(dxHat);
+    const a = this.alpha(cutoff, d);
+    const xHat = a * x + (1 - a) * this.xPrev;
+    this.xPrev = xHat;
+    this.dxPrev = dxHat;
+    return xHat;
+  }
+}
+
 /** Turns raw tracker output into a smoothed avatar pose. */
 export class PoseFilter {
   constructor() {
     this.pose = { headYaw: 0, headPitch: 0, headRoll: 0, lean: 0, blinkL: false, blinkR: false, mouthLevel: 0, talk: 0, t: 0, lost: false };
+    this._euro = {
+      headYaw: new OneEuroFilter(1.6, 0.10, 1.0),
+      headPitch: new OneEuroFilter(1.6, 0.10, 1.0),
+      headRoll: new OneEuroFilter(1.5, 0.07, 1.0),
+      lean: new OneEuroFilter(1.2, 0.04, 1.0),
+    };
     this.reset();
   }
 
@@ -191,6 +225,7 @@ export class PoseFilter {
     this.held = null;       // last good target pose, kept while the face is lost
     this.lostSince = 0;
     this.lastRaw = null; this.lastRawT = 0; this.suspect = 0; this.rejected = false; this.lastSeq = -1;
+    for (const f of Object.values(this._euro)) f.reset();
   }
 
   update(raw, settings, dt, now, seq = 0) {
@@ -239,14 +274,16 @@ export class PoseFilter {
       else { target = { headYaw: 0, headPitch: 0, headRoll: 0, lean: 0 }; returning = !!this.held; }
     }
 
-    // Frame-rate independent exponential smoothing, plus a turn-speed limit
-    // so the head can never snap across in a single frame.
-    const sm = Math.min(0.97, tr.smoothing);
-    let a = 1 - Math.pow(sm, dt * 60 * 0.5 + 0.0001);
-    if (returning) a *= 0.2;
+    // Adaptive One-Euro smoothing: eliminates micro-jitter when still while staying
+    // responsive during fast head turns, with a turn-speed safety cap.
+    const sm = Math.min(0.95, Math.max(0, tr.smoothing));
+    const minCutoff = 0.6 + (1 - sm) * 3.5;
     const maxStep = tr.maxSpeed * dt;
     for (const key of ['headYaw', 'headPitch', 'headRoll', 'lean']) {
-      const step = (target[key] - p[key]) * a;
+      const f = this._euro[key];
+      f.minCutoff = returning ? minCutoff * 0.25 : minCutoff;
+      const filtered = f.filter(target[key], dt);
+      const step = filtered - p[key];
       const lim = key === 'lean' ? maxStep * 0.5 : maxStep;
       p[key] += Math.max(-lim, Math.min(lim, step));
     }

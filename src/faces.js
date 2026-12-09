@@ -43,9 +43,16 @@ function applyPatch(data, orig, s, patch, showOuter, colFilter) {
   }
 }
 
+const EXPR_OVERLAYS = {
+  happy: { 17: '#1b1d24', 18: '#1b1d24', 21: '#1b1d24', 22: '#1b1d24', 32: '#ff7b9c', 39: '#ff7b9c', 43: '#2b1b17', 44: '#2b1b17' },
+  angry: { 9: '#22181c', 10: '#22181c', 13: '#22181c', 14: '#22181c', 19: '#7a1c24', 20: '#7a1c24', 43: '#2b1b17', 44: '#2b1b17' },
+  surprised: { 17: '#ffffff', 18: '#1b1d24', 21: '#1b1d24', 22: '#ffffff', 43: '#2b1b17', 44: '#2b1b17', 51: '#d96b78', 52: '#d96b78' },
+  sunglasses: { 16: '#14161c', 17: '#202634', 18: '#14161c', 19: '#14161c', 20: '#14161c', 21: '#202634', 22: '#14161c', 23: '#14161c', 25: '#14161c', 26: '#14161c', 29: '#14161c', 30: '#14161c' },
+};
+
 /**
  * Skin pixels for one expression state.
- * state: { eyeR: bool (character's right eye = left half of grid), eyeL: bool, mouth: 0|1|2 }
+ * state: { eyeR: bool (character's right eye = left half of grid), eyeL: bool, mouth: 0|1|2, expr?: string }
  */
 export function composeState(skin, settings, state) {
   const src = skin.data, s = skin.scale, showOuter = settings.model.showOuter;
@@ -57,6 +64,12 @@ export function composeState(skin, settings, state) {
   if (state.mouth) {
     const p = state.mouth === 2 && !isEmpty(P.mouthLoud) ? P.mouthLoud : P.mouthQuiet;
     applyPatch(out, src, s, p, showOuter);
+  }
+  const exprMap = state.expr && EXPR_OVERLAYS[state.expr];
+  if (exprMap) {
+    const patch = emptyPatch();
+    for (const [idx, hex] of Object.entries(exprMap)) patch[Number(idx)] = hex;
+    applyPatch(out, src, s, patch, showOuter);
   }
   return out;
 }

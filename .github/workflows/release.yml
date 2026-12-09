@@ -1,0 +1,51 @@
+name: Cross-Platform Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            deps: sudo apt-get update && sudo apt-get install -y libv4l-dev libclang-dev pkg-config
+            env_extra: ""
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            deps: ""
+            env_extra: "11.0"
+          - os: macos-13
+            target: x86_64-apple-darwin
+            deps: ""
+            env_extra: "10.15"
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            deps: ""
+            env_extra: ""
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.env_extra }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies (Linux)
+        if: matrix.deps != ''
+        run: ${{ matrix.deps }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --workspace --release --target ${{ matrix.target }}
+      - name: Run tests
+        run: cargo test --workspace --target ${{ matrix.target }}
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcvt-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/mcvt-server*
+            target/${{ matrix.target }}/release/mcvt-tracker*

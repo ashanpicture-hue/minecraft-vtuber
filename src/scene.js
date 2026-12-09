@@ -3,14 +3,28 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 export const CAMERA_PRESETS = {
-  head:  { pos: [0, 28, 40],  target: [0, 28, 0] },
-  upper: { pos: [0, 23, 62],  target: [0, 21, 0] },
-  full:  { pos: [0, 18, 100], target: [0, 16, 0] },
+  head:          { pos: [0, 28, 40],    target: [0, 28, 0] },
+  upper:         { pos: [0, 23, 62],    target: [0, 21, 0] },
+  full:          { pos: [0, 18, 100],   target: [0, 16, 0] },
+  threeQuarterL: { pos: [-26, 25, 54],  target: [0, 21, 0] },
+  threeQuarterR: { pos: [26, 25, 54],   target: [0, 21, 0] },
+  sideL:         { pos: [-56, 24, 6],   target: [0, 22, 0] },
+  lowHero:       { pos: [14, 10, 60],   target: [0, 22, 0] },
+  overShoulder:  { pos: [-22, 29, -38], target: [0, 23, 8] },
 };
+
+function createRenderer(canvas) {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
+  } catch {
+    // Fallback for older GPUs / legacy drivers without MSAA or high-performance context
+    return new THREE.WebGLRenderer({ canvas, antialias: false, alpha: true, preserveDrawingBuffer: true, powerPreference: 'default' });
+  }
+}
 
 export class Stage {
   constructor(canvas) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    this.renderer = createRenderer(canvas);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
@@ -21,6 +35,8 @@ export class Stage {
     this.camera = new THREE.PerspectiveCamera(30, 1, 0.5, 1000);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
+    this.controls.minDistance = 18;
+    this.controls.maxDistance = 220;
 
     this.ambient = new THREE.AmbientLight('#ffffff', 0.5);
     this.hemi = new THREE.HemisphereLight('#cfe3ff', '#3b2f2a', 0.6);
@@ -68,7 +84,16 @@ export class Stage {
     else this.scene.background = new THREE.Color(sc.background === 'green' ? '#00ff00' : sc.bgColor);
     this.floor.visible = sc.floor;
     this.controls.enabled = !sc.lockCamera;
+    this.controls.enableDamping = sc.damping !== false;
+    this.controls.dampingFactor = sc.dampingFactor ?? 0.08;
+    this.controls.autoRotate = !!sc.autoRotate;
+    this.controls.autoRotateSpeed = sc.autoRotateSpeed ?? 1.5;
     if (this.camera.fov !== sc.fov) { this.camera.fov = sc.fov; this.camera.updateProjectionMatrix(); }
+    this.camera.setViewOffset(
+      window.innerWidth, window.innerHeight,
+      -(sc.offsetX || 0), -(sc.offsetY || 0),
+      window.innerWidth, window.innerHeight,
+    );
   }
 
   applyLighting(s) {

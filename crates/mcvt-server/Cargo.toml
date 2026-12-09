@@ -1,0 +1,19 @@
+[package]
+name = "mcvt-server"
+version.workspace = true
+edition.workspace = true
+description = "Cross-platform Rust HTTP and WebSocket relay server for minecraft-vtuber"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
+mcvt-core = { path = "../mcvt-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }

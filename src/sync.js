@@ -58,6 +58,7 @@ export function packPose(p) {
     type: 'pose',
     headYaw: p.headYaw, headPitch: p.headPitch, headRoll: p.headRoll, lean: p.lean,
     blinkL: p.blinkL, blinkR: p.blinkR, mouthLevel: p.mouthLevel, talk: p.talk,
+    expr: p.expr || 'none',
     arms: p.arms && { left: arm(p.arms.left), right: arm(p.arms.right) },
   };
 }

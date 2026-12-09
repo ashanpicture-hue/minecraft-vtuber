@@ -3,8 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Minecraft VTuber</title>
+  <title>Minecraft VTuber Studio</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='%23e3b08a'/><rect width='8' height='2' fill='%233d2a1e'/><rect x='1' y='4' width='1' height='1' fill='%23fff'/><rect x='2' y='4' width='1' height='1' fill='%233b6fd1'/><rect x='5' y='4' width='1' height='1' fill='%233b6fd1'/><rect x='6' y='4' width='1' height='1' fill='%23fff'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script type="importmap">
   {
     "imports": {
@@ -15,74 +18,42 @@
     }
   }
   </script>
-  <link rel="stylesheet" href="/node_modules/lil-gui/dist/lil-gui.min.css">
-  <style>
-    :root { color-scheme: dark; }
-    html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; color: #e8e9ee; }
-    #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-    #bg { position: fixed; inset: 0; overflow: hidden; display: none; }
-    #bg .bg-img, #bg video { position: absolute; inset: 0; width: 100%; height: 100%; }
-    .lil-gui.root { --background-color: #161922ee; --widget-color: #2a2f3d; --hover-color: #343a4b; --focus-color: #3d4458; --number-color: #7fd4c4; --string-color: #f2c57c; --title-background-color: #0f1117; --font-size: 12px; --input-font-size: 12px; --widget-height: 22px; --name-width: 48%; max-height: calc(100vh - 16px); overflow-y: auto; top: 8px !important; right: 8px !important; border-radius: 8px; box-shadow: 0 8px 30px #0008; }
-    .hud { position: fixed; z-index: 5; }
-    #preview { left: 12px; bottom: 12px; width: 220px; border-radius: 8px; overflow: hidden; box-shadow: 0 6px 24px #0009; background: #000; display: none; }
-    #preview video { width: 100%; display: block; }
-    #preview { position: fixed; }
-    #preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-    #preview.mirror video, #preview.mirror canvas { transform: scaleX(-1); }
-    #preview .tag.lost { color: #f2c57c; }
-    #preview .tag { position: absolute; left: 8px; top: 6px; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #000a; }
-    #status { left: 12px; top: 12px; padding: 6px 10px; border-radius: 6px; background: #000a; font-size: 12px; max-width: 46vw; }
-    #status .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: #777; vertical-align: 0; }
-    #status.ok .dot { background: #3ddc84; } #status.warn .dot { background: #f2c57c; } #status.err .dot { background: #ff5d6c; }
-    #toast { left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 14px; border-radius: 6px; background: #000c; opacity: 0; transition: opacity .25s; pointer-events: none; }
-    #toast.show { opacity: 1; }
-    #fps { top: 12px; left: 50%; transform: translateX(-50%); padding: 5px 10px; border-radius: 6px; background: #000a; font: 12px/1.3 ui-monospace, Consolas, monospace; display: none; white-space: nowrap; }
-    #fps b { color: #7fd4c4; font-weight: 600; } #fps .sep { color: #555c6e; margin: 0 7px; }
-    #drop { inset: 0; display: none; place-items: center; background: #0d2a26cc; border: 3px dashed #7fd4c4; font-size: 22px; z-index: 20; }
-    #drop.show { display: grid; }
-    #mic { left: 12px; top: 48px; width: 230px; padding: 7px 10px 8px; border-radius: 6px; background: #000a; font-size: 11px; display: none; }
-    #mic .bar { position: relative; height: 8px; margin-top: 5px; border-radius: 4px; background: #2a2f3d; overflow: hidden; }
-    #mic .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, #3ddc84, #f2c57c 70%, #ff5d6c); }
-    #mic .tick { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; }
-    #mic .tick.loud { background: #ff8c96; }
-    #mic .row { display: flex; justify-content: space-between; }
-    #mic .meter { display: flex; align-items: center; gap: 6px; margin-top: 5px; }
-    #mic .meter .bar { flex: 1; margin-top: 0; }
-    #face-editor { left: 12px; top: 112px; width: 300px; padding: 10px 12px 12px; border-radius: 10px; background: #161922f2; box-shadow: 0 10px 34px #000a; display: none; z-index: 8; max-height: calc(100vh - 130px); overflow-y: auto; }
-    #face-editor button, #face-editor select { font: inherit; font-size: 12px; color: #e8e9ee; background: #2a2f3d; border: 1px solid #3a4152; border-radius: 5px; padding: 4px 7px; cursor: pointer; }
-    #face-editor button:hover { background: #343a4b; }
-    #face-editor button.on { background: #1f5f56; border-color: #7fd4c4; }
-    .fe-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
-    .fe-head b { font-size: 14px; } .fe-sub { color: #9aa1b2; font-size: 11px; flex: 1; }
-    #face-editor .fe-x { padding: 1px 7px; }
-    .fe-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
-    .fe-help { margin: 8px 0; color: #b9bfcc; font-size: 11.5px; min-height: 30px; }
-    .fe-canvas-wrap { display: grid; place-items: center; padding: 6px; background: repeating-conic-gradient(#232836 0 25%, #1b1f2a 0 50%) 0 0/16px 16px; border-radius: 6px; }
-    .fe-canvas-wrap canvas { width: 272px; height: 272px; image-rendering: pixelated; cursor: crosshair; touch-action: none; border-radius: 3px; }
-    .fe-tools, .fe-row { display: flex; gap: 5px; align-items: center; margin-top: 8px; }
-    .fe-row { justify-content: space-between; font-size: 11.5px; }
-    .fe-color { width: 34px; height: 26px; padding: 0; border: none; background: none; cursor: pointer; margin-left: auto; }
-    .fe-swatches { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
-    #face-editor .fe-swatches button { width: 20px; height: 20px; padding: 0; border: 1px solid #0006; border-radius: 4px; }
-    .fe-hint { color: #8a91a2; font-size: 11px; margin: 8px 0 0; }
-    body.overlay-mode .lil-gui.root, body.overlay-mode .hud, body.overlay-mode #face-editor { display: none !important; }
-    body.overlay-mode #stage { cursor: default; }
-    body.hide-ui .lil-gui.root, body.hide-ui .hud:not(#toast):not(.keep) { display: none !important; }
-  </style>
+  <link rel="stylesheet" href="/src/styles/studio.css">
 </head>
 <body>
   <div id="bg"></div>
   <canvas id="stage"></canvas>
+
   <div id="status" class="hud"><span class="dot"></span><span id="status-text">Loading…</span></div>
+
   <div id="mic" class="hud">
-    <div class="row"><span>👄 Mouth</span><span id="mic-state">closed</span></div>
-    <div class="meter" data-m="mic" title="Microphone level"><span>🎤</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
-    <div class="meter" data-m="face" title="Mouth openness from face tracking"><span>🙂</span><div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div></div>
+    <div class="row">
+      <span class="mic-title">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+        Mouth Gate
+      </span>
+      <span id="mic-state">closed</span>
+    </div>
+    <div class="meter" data-m="mic" title="Microphone level">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+      <div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div>
+    </div>
+    <div class="meter" data-m="face" title="Mouth openness from face tracking">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M9 10h.01"/><path d="M15 10h.01"/><path d="M9.5 15a3.5 3.5 0 0 0 5 0"/></svg>
+      <div class="bar"><div class="fill"></div><div class="tick quiet"></div><div class="tick loud"></div></div>
+    </div>
   </div>
-  <div id="preview" class="hud"><video id="video" playsinline muted></video><canvas id="overlay"></canvas><span class="tag" id="preview-tag">webcam</span></div>
+
+  <div id="preview" class="hud">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <span class="tag" id="preview-tag">webcam</span>
+  </div>
+
   <div id="fps" class="hud"></div>
   <div id="toast" class="hud"></div>
-  <div id="drop" class="hud">Drop a skin PNG, a background image/video, or a settings file</div>
+  <div id="drop" class="hud">Drop a skin PNG, background image/video, or settings JSON</div>
+
   <input id="file-skin" type="file" accept="image/png" hidden>
   <input id="file-bg" type="file" accept="image/*,video/*" hidden>
   <input id="file-settings" type="file" accept="application/json,.json" hidden>
