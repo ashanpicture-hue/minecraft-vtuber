@@ -121,6 +121,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/ws", get(ws_handler))
         .route("/api/health", get(api_health))
         .route("/api/defaults", get(api_defaults))
+        .route("/api/cameras", get(api_cameras))
+        .route("/api/presets", get(api_presets))
         .route("/api/state", any(api_state))
         .route("/api/trigger", any(api_trigger))
         .route(
@@ -209,6 +211,22 @@ async fn api_defaults() -> Response {
         "nametag": mcvt_core::settings::NametagSettings::default(),
     })
     .to_string();
+    json_ok(body)
+}
+
+async fn api_cameras() -> Response {
+    let body =
+        serde_json::to_string(mcvt_core::scene::CAMERA_PRESETS).unwrap_or_else(|_| "[]".into());
+    json_ok(body)
+}
+
+async fn api_presets() -> Response {
+    let body =
+        serde_json::to_string(mcvt_core::scene::LIGHTING_PRESETS).unwrap_or_else(|_| "[]".into());
+    json_ok(body)
+}
+
+fn json_ok(body: String) -> Response {
     (
         StatusCode::OK,
         [
