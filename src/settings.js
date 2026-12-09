@@ -24,7 +24,8 @@ export const DEFAULTS = () => ({
     elbows: true,            // bendable arms
     elbowRow: 5,             // arm pixel row (0 = shoulder top) that stretches at the elbow
     cape: false,             // dynamic back cape
-    heldItem: 'none',        // none | sword | pickaxe | mic | torch
+    heldItem: 'none',        // none | coffee | phone | sword | pickaxe | mic | torch | custom
+    customProp: null,        // { name, format: 'json'|'obj'|'glb'|'gltf', data }
   },
   face: {
     patches: null,           // { neutral, blink, mouthQuiet, mouthLoud }: 64 entries of null | '#rrggbb'
@@ -132,6 +133,10 @@ export const DEFAULTS = () => ({
     offsetX: 0,
     offsetY: 0,
     camera: null,            // { pos:[x,y,z], target:[x,y,z] } saved from orbit
+  },
+  emotes: {
+    poses: [],               // [{ id, name, hotkey, duration, frames: [...] }]
+    custom: [],              // [{ id, name, hotkey, poseId, expr, item, particle, duration }]
   },
 });
 

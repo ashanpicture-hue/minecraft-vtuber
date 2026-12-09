@@ -14,6 +14,7 @@ import { Background, loadBackgroundFile, saveBackgroundFile } from './background
 import { fetchState, fetchBackground, uploadBackground, deleteBackground, Link, packPose } from './sync.js';
 import { prepareSkin, loadImage } from './skin.js';
 import { VoxelParticles } from './particles.js';
+import { EmoteManager, BUILTIN_EMOTES } from './emotes.js';
 
 const $ = (id) => document.getElementById(id);
 // /overlay = the OBS Browser Source: no UI, no webcam, just the model driven by the control page.
@@ -36,6 +37,7 @@ class App {
     this.stage.scene.add(this.avatar.root);
     this.stage.scene.add(this.avatar.nametag.group);
     this.particles = new VoxelParticles(this.stage.scene);
+    this.emotes = new EmoteManager();
     this.tracker = new FaceTracker($('video'));
     this.tracker.onEnded = () => this.reconnectCamera();
     this.filter = new PoseFilter();
@@ -207,6 +209,8 @@ class App {
     }
     const forced = this.editor.previewState();
     if (forced) pose = { ...pose, blinkR: forced.eyeR, blinkL: forced.eyeL, mouthLevel: forced.mouth, talk: 0 };
+    if (this.emotes.recording) this.emotes.recordFrame(pose, now);
+    pose = this.emotes.update(now, pose, this);
     // Stream the pose to OBS overlays (at most ~60 times a second).
     if (this.overlays && now - this.lastPoseSent > 15) { this.lastPoseSent = now; this.link.send(packPose(pose)); }
     if (hidden) return;   // nobody can see this window: skip drawing, keep tracking
@@ -605,7 +609,56 @@ class App {
       if (e.key === '5') this.triggerParticle('hearts');
       if (e.key === '6') this.triggerParticle('notes');
       if (e.key === '7') this.triggerParticle('damage');
+      if (e.key === '8') this.playEmote('coffee_sip');
+      if (e.key === '9') this.playEmote('wave');
+      const k = e.key.toLowerCase();
+      const customEmote = this.settings.emotes?.custom?.find((x) => x.hotkey && x.hotkey.toLowerCase() === k);
+      if (customEmote) this.playEmote(customEmote.id);
+      else {
+        const savedPose = this.settings.emotes?.poses?.find((x) => x.hotkey && x.hotkey.toLowerCase() === k);
+        if (savedPose) this.playPose(savedPose.id);
+      }
     });
+  }
+
+  playEmote(id) {
+    if (BUILTIN_EMOTES[id]) {
+      this.emotes.playBuiltin(id, this);
+      this.toast(`Emote: ${BUILTIN_EMOTES[id].name}`);
+      return true;
+    }
+    const custom = this.settings.emotes?.custom?.find((x) => x.id === id || x.name === id);
+    if (custom) {
+      this.emotes.playCustomEmote(custom, this.settings.emotes?.poses, this);
+      this.toast(`Emote: ${custom.name}`);
+      return true;
+    }
+    return false;
+  }
+
+  playPose(idOrName) {
+    const p = this.settings.emotes?.poses?.find((x) => x.id === idOrName || x.name === idOrName);
+    if (!p) return false;
+    this.emotes.playPose(p, this);
+    this.toast(`Pose: ${p.name}`);
+    return true;
+  }
+
+  async loadCustomPropFile(file) {
+    const ext = file.name.split('.').pop().toLowerCase();
+    if (!['json', 'obj', 'glb', 'gltf'].includes(ext)) {
+      this.toast('Supported prop formats: .glb, .gltf, .obj, .json', 'error');
+      return;
+    }
+    const data = (ext === 'glb' || ext === 'gltf')
+      ? await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); })
+      : await file.text();
+    this.settings.model.customProp = { name: file.name, format: ext, data };
+    this.settings.model.heldItem = 'custom';
+    this.avatar.rebuildHeldItem('custom', this.settings.model.customProp);
+    this.save();
+    this.refreshGui();
+    this.toast(`Loaded 3D prop: ${file.name}`);
   }
 
   triggerParticle(kind = 'hearts') {
@@ -630,8 +683,12 @@ class App {
       this.setExpression(m.value || 'none');
     } else if (m.action === 'item' && !this.overlay) {
       this.settings.model.heldItem = m.value || 'none';
-      this.avatar.rebuildHeldItem(this.settings.model.heldItem);
+      this.avatar.rebuildHeldItem(this.settings.model.heldItem, this.settings.model.customProp);
       this.save(); this.refreshGui();
+    } else if (m.action === 'emote' && !this.overlay) {
+      this.playEmote(m.value);
+    } else if (m.action === 'pose' && !this.overlay) {
+      this.playPose(m.value);
     } else if (m.action === 'preset' && !this.overlay) {
       this.applyLightingPreset(m.value);
     }

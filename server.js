@@ -84,9 +84,15 @@ function handleBackground(req, res) {
 }
 
 const server = http.createServer((req, res) => {
-  let urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  // Writes only from our own pages (blocks other websites from changing your setup).
-  if (req.method !== 'GET' && req.method !== 'HEAD' && !allowedOrigin(req.headers.origin, true)) return send(res, 403, 'Forbidden');
+  const parsedUrl = new URL(req.url, 'http://x');
+  let urlPath = decodeURIComponent(parsedUrl.pathname);
+  // Writes only from our own pages (or local non-browser tools like Stream Deck / curl without Origin).
+  const isLocalTrigger = urlPath === '/api/trigger' && !req.headers.origin;
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !isLocalTrigger && !allowedOrigin(req.headers.origin, true)) return send(res, 403, 'Forbidden');
+  if (urlPath === '/api/status') {
+    return send(res, 200, JSON.stringify({ ok: true, overlays: overlayCount(), clients: wss.clients.size }), 'application/json');
+  }
+  if (urlPath === '/api/trigger') return handleTriggerHttp(req, res, parsedUrl);
   if (urlPath === '/api/state') {
     if (req.method !== 'GET') return send(res, 405);
     return serveFile(res, STATE_FILE, 'application/json');
@@ -143,12 +149,41 @@ wss.on('connection', (ws) => {
         break;
       case 'pose':            // live tracking, many times a second: just pass on
       case 'camera':
+      case 'trigger':
         if (ws.role === 'control') broadcast(raw.toString(), ws, 'overlay');
         break;
     }
   });
   ws.on('close', () => { if (ws.role === 'overlay') announceOverlays(); });
 });
+
+function handleTriggerHttp(req, res, parsedUrl) {
+  if (req.method === 'GET') {
+    const action = parsedUrl.searchParams.get('action') || '';
+    const value = parsedUrl.searchParams.get('value') || '';
+    if (!action) return send(res, 400, JSON.stringify({ ok: false, error: 'Missing action' }), 'application/json');
+    broadcast({ type: 'trigger', action, value });
+    return send(res, 200, JSON.stringify({ ok: true, action, value }), 'application/json');
+  }
+  if (req.method === 'POST') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; if (body.length > 16384) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const data = JSON.parse(body || '{}');
+        const action = String(data.action || '');
+        const value = data.value !== undefined ? String(data.value) : '';
+        if (!action) return send(res, 400, JSON.stringify({ ok: false, error: 'Missing action' }), 'application/json');
+        broadcast({ type: 'trigger', action, value });
+        return send(res, 200, JSON.stringify({ ok: true, action, value }), 'application/json');
+      } catch {
+        return send(res, 400, JSON.stringify({ ok: false, error: 'Invalid JSON' }), 'application/json');
+      }
+    });
+    return;
+  }
+  return send(res, 405, 'Method not allowed');
+}
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Minecraft VTuber running`);

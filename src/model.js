@@ -2,6 +2,8 @@
 // Units: 1 world unit = 1 Minecraft pixel. The model faces +Z, Y is up,
 // feet at y = 0. The character's right side is at -X.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { composeState } from './faces.js';
 import { Nametag } from './nametag.js';
 
@@ -303,7 +305,7 @@ export class Avatar {
     this.setFace({ eyeR: false, eyeL: false, mouth: 0, expr: settings.face.expression });
     this.applyMaterial(settings);
     this.rebuildCape(m.cape);
-    this.rebuildHeldItem(m.heldItem);
+    this.rebuildHeldItem(m.heldItem, m.customProp);
     this.groups.rightLeg.visible = this.groups.leftLeg.visible = m.showLegs;
     this.root.scale.setScalar(m.scale);
   }
@@ -327,12 +329,32 @@ export class Avatar {
     this.capePivot.add(this.capeMesh);
   }
 
-  rebuildHeldItem(kind) {
-    if (this.heldMesh) { this.heldMesh.geometry.dispose(); this.heldPivot.remove(this.heldMesh); this.heldMesh = null; }
+  disposeHeldMesh() {
+    if (!this.heldMesh) return;
+    this.heldMesh.traverse?.((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material && obj.material !== this.material && obj.material !== this.unlitMaterial) {
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+    this.heldPivot.remove(this.heldMesh);
+    this.heldMesh = null;
+  }
+
+  rebuildHeldItem(kind, customProp = null) {
+    if (customProp) this.customProp = customProp;
+    this.disposeHeldMesh();
     if (!kind || kind === 'none') return;
+    if (kind === 'custom') {
+      const prop = customProp || this.customProp;
+      if (prop) this.buildCustomProp(prop);
+      return;
+    }
     const gb = new GeoBuffer();
     const wood = srgb(110, 74, 42), iron = srgb(200, 210, 220), diamond = srgb(78, 225, 215);
     const dark = srgb(26, 30, 38), mint = srgb(78, 203, 152), ember = srgb(255, 185, 70);
+    const ceramic = srgb(242, 238, 230), coffee = srgb(72, 42, 24), screen = srgb(95, 195, 255);
     if (kind === 'sword') {
       for (let i = 0; i < 4; i++) gb.box([0, i * 0.8, i * 0.6], [0.45, 0.45, 0.45], wood);
       for (let i = -2; i <= 2; i++) gb.box([i * 0.7, 3.2, 2.4 - Math.abs(i) * 0.2], [0.45, 0.45, 0.45], diamond);
@@ -347,10 +369,82 @@ export class Avatar {
     } else if (kind === 'torch') {
       for (let i = 0; i < 6; i++) gb.box([0, i * 0.85, i * 0.5], [0.5, 0.5, 0.5], wood);
       gb.box([0, 5.4, 3.2], [0.65, 0.7, 0.65], ember);
+    } else if (kind === 'coffee') {
+      // Mug body + hot coffee top + side handle
+      gb.box([0, 1.8, 2.2], [1.45, 1.7, 1.45], ceramic);
+      gb.box([0, 3.3, 2.2], [1.15, 0.28, 1.15], coffee);
+      gb.box([1.75, 2.45, 2.2], [0.45, 0.25, 0.3], ceramic);
+      gb.box([1.75, 1.15, 2.2], [0.45, 0.25, 0.3], ceramic);
+      gb.box([2.05, 1.8, 2.2], [0.25, 0.85, 0.3], ceramic);
+    } else if (kind === 'phone') {
+      // Smartphone body + glowing screen
+      gb.box([0, 2.2, 2.3], [1.2, 2.1, 0.25], dark);
+      gb.box([0, 2.25, 2.46], [0.95, 1.75, 0.08], screen);
     }
     this.heldMesh = new THREE.Mesh(gb.toGeometry(), this.material);
     this.heldMesh.castShadow = true;
     this.heldPivot.add(this.heldMesh);
+  }
+
+  buildCustomProp(prop) {
+    const normalizeAndAttach = (obj) => {
+      const box = new THREE.Box3().setFromObject(obj);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const targetScale = 6.0 / maxDim;
+      obj.scale.multiplyScalar(targetScale);
+      obj.position.set(-center.x * targetScale, -box.min.y * targetScale, -center.z * targetScale + 2.2);
+      obj.traverse((c) => { if (c.isMesh) c.castShadow = true; });
+      this.disposeHeldMesh();
+      this.heldMesh = obj;
+      this.heldPivot.add(obj);
+    };
+
+    if (prop.format === 'json') {
+      try {
+        const parsed = typeof prop.data === 'string' ? JSON.parse(prop.data) : prop.data;
+        const gb = new GeoBuffer();
+        if (Array.isArray(parsed.cubes)) {
+          for (const c of parsed.cubes) {
+            const col = new THREE.Color(c.color || '#ffffff');
+            gb.box(c.pos || [0, 0, 0], c.size || [0.5, 0.5, 0.5], [col.r, col.g, col.b]);
+          }
+        } else if (Array.isArray(parsed.elements)) {
+          // Blockbench / Minecraft item JSON elements: { from: [x,y,z], to: [x,y,z], color }
+          for (const el of parsed.elements) {
+            const f = el.from || [0, 0, 0], t = el.to || [1, 1, 1];
+            const pos = [(f[0] + t[0]) / 2 - 8, (f[1] + t[1]) / 2, (f[2] + t[2]) / 2 - 8];
+            const hs = [Math.abs(t[0] - f[0]) / 2, Math.abs(t[1] - f[1]) / 2, Math.abs(t[2] - f[2]) / 2];
+            const col = new THREE.Color(el.color || '#d8d8d8');
+            gb.box(pos, hs, [col.r, col.g, col.b]);
+          }
+        }
+        const mesh = new THREE.Mesh(gb.toGeometry(), this.material);
+        normalizeAndAttach(mesh);
+      } catch (e) { console.warn('Custom JSON prop error:', e); }
+      return;
+    }
+
+    if (prop.format === 'obj') {
+      try {
+        const loader = new OBJLoader();
+        const obj = loader.parse(prop.data);
+        normalizeAndAttach(obj);
+      } catch (e) { console.warn('Custom OBJ prop error:', e); }
+      return;
+    }
+
+    if (prop.format === 'glb' || prop.format === 'gltf') {
+      try {
+        const loader = new GLTFLoader();
+        loader.load(prop.data, (gltf) => {
+          normalizeAndAttach(gltf.scene);
+        }, undefined, (e) => console.warn('Custom GLB prop error:', e));
+      } catch (e) { console.warn('Custom GLB prop error:', e); }
+    }
   }
 
   triggerDamage() {

@@ -259,8 +259,23 @@ export function buildGui(app) {
     None: 'none', Happy: 'happy', Angry: 'angry', Surprised: 'surprised', Sunglasses: 'sunglasses',
   }, save);
   addSelect(aSecModel, s.model, 'heldItem', 'Held prop (right hand)', {
-    None: 'none', 'Diamond Sword': 'sword', 'Diamond Pickaxe': 'pickaxe', 'Studio Mic': 'mic', Torch: 'torch',
-  }, () => { app.avatar.rebuildHeldItem(s.model.heldItem); save(); });
+    None: 'none',
+    'Coffee Mug': 'coffee',
+    Smartphone: 'phone',
+    'Diamond Sword': 'sword',
+    'Diamond Pickaxe': 'pickaxe',
+    'Studio Mic': 'mic',
+    Torch: 'torch',
+    'Custom 3D Model': 'custom',
+  }, () => { app.avatar.rebuildHeldItem(s.model.heldItem, s.model.customProp); save(); });
+  const propInput = el('input', { type: 'file', accept: '.glb,.gltf,.obj,.json', style: 'display:none;' });
+  propInput.addEventListener('change', () => {
+    const f = propInput.files[0];
+    if (f) app.loadCustomPropFile(f);
+    propInput.value = '';
+  });
+  aSecModel.append(propInput);
+  addButton(aSecModel, 'Upload Custom Prop (.glb / .obj / .json)', () => propInput.click());
   addSwitch(aSecModel, s.model, 'cape', 'Dynamic back cape', () => { app.avatar.rebuildCape(s.model.cape); save(); });
   aSecModel.append(el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:6px;' }, [
     el('button', { class: 'st-btn', type: 'button', text: 'Burst Hearts (5)', onClick: () => app.triggerParticle('hearts') }),
@@ -284,6 +299,85 @@ export function buildGui(app) {
   addSlider(aSecAnim, s.animation, 'idleSway', 'Arm sway', 0, 3, 0.05, save);
   addSlider(aSecAnim, s.animation, 'talkBob', 'Talking head bob', 0, 3, 0.05, save);
   addSlider(aSecAnim, s.animation, 'elbowBend', 'Resting elbow bend (deg)', 0, 120, 1, save);
+
+  const aSecEmotes = section(panes.avatar, 'Poses, Emotes & Stream Deck');
+  aSecEmotes.append(el('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:6px;' }, [
+    el('button', { class: 'st-btn primary', type: 'button', text: 'Sip Coffee (8)', onClick: () => app.playEmote('coffee_sip') }),
+    el('button', { class: 'st-btn', type: 'button', text: 'Wave (9)', onClick: () => app.playEmote('wave') }),
+    el('button', { class: 'st-btn', type: 'button', text: 'Check Phone', onClick: () => app.playEmote('phone_check') }),
+    el('button', {
+      class: 'st-btn',
+      type: 'button',
+      text: 'Copy Coffee SD URL',
+      onClick: () => {
+        const url = `${location.origin}/api/trigger?action=emote&value=coffee_sip`;
+        navigator.clipboard?.writeText(url);
+        app.toast('Copied Stream Deck URL');
+      },
+    }),
+  ]));
+
+  const poseListEl = el('div', { style: 'display:flex;flex-direction:column;gap:6px;margin-top:4px;' });
+  const renderPoseList = () => {
+    poseListEl.innerHTML = '';
+    const poses = s.emotes?.poses || [];
+    if (!poses.length) {
+      poseListEl.append(el('div', { style: 'font-size:11px;opacity:0.65;', text: 'No recorded poses yet. Click Record Pose below!' }));
+      return;
+    }
+    for (const p of poses) {
+      const row = el('div', { style: 'display:flex;gap:4px;align-items:center;' }, [
+        el('button', { class: 'st-btn', style: 'flex:1;text-align:left;', type: 'button', text: `${p.name}${p.hotkey ? ` [${p.hotkey.toUpperCase()}]` : ''}`, onClick: () => app.playPose(p.id) }),
+        el('button', {
+          class: 'st-btn',
+          type: 'button',
+          title: 'Copy Stream Deck URL',
+          text: 'SD',
+          onClick: () => {
+            navigator.clipboard?.writeText(`${location.origin}/api/trigger?action=pose&value=${encodeURIComponent(p.name)}`);
+            app.toast(`Copied Stream Deck URL for ${p.name}`);
+          },
+        }),
+        el('button', {
+          class: 'st-btn danger',
+          type: 'button',
+          title: 'Delete pose',
+          text: '×',
+          onClick: () => {
+            s.emotes.poses = s.emotes.poses.filter((x) => x.id !== p.id);
+            save();
+            renderPoseList();
+          },
+        }),
+      ]);
+      poseListEl.append(row);
+    }
+  };
+
+  const recBtn = el('button', { class: 'st-btn primary', type: 'button', text: 'Record Pose Clip (max 10s)' });
+  recBtn.addEventListener('click', () => {
+    if (!app.emotes.recording) {
+      app.emotes.startRecording();
+      recBtn.textContent = 'Stop & Save Pose...';
+      recBtn.classList.add('danger');
+      app.toast('Recording live pose... move head/arms, then click Stop');
+    } else {
+      const clip = app.emotes.stopRecording();
+      recBtn.textContent = 'Record Pose Clip (max 10s)';
+      recBtn.classList.remove('danger');
+      if (!clip.frames.length) return app.toast('No pose frames captured', 'warn');
+      const name = prompt('Name this pose (e.g. "Drink Coffee", "Salute"):', `Pose ${(s.emotes.poses?.length || 0) + 1}`);
+      if (!name) return;
+      const hotkey = (prompt('Optional keyboard hotkey (e.g. f, g, F1, or leave blank):', '') || '').trim();
+      s.emotes ||= { poses: [], custom: [] };
+      s.emotes.poses.push({ id: `pose_${Date.now()}`, name: name.trim(), hotkey, duration: clip.duration, frames: clip.frames });
+      save();
+      renderPoseList();
+      app.toast(`Saved pose "${name.trim()}" (${clip.duration}s)`);
+    }
+  });
+  aSecEmotes.append(recBtn, poseListEl);
+  renderPoseList();
 
   const aSecTag = section(panes.avatar, 'Nametag');
   addSwitch(aSecTag, s.nametag, 'enabled', 'Show nametag', save);

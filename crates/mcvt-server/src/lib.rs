@@ -273,11 +273,40 @@ async fn api_state(
 async fn api_trigger(
     State(state): State<Arc<AppState>>,
     method: Method,
+    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
     if !allowed_origin(&headers, state.port, false) {
         return plain_response(StatusCode::FORBIDDEN, "Forbidden");
+    }
+    if method == Method::GET {
+        let parsed = Url::parse(&format!("http://x{}", uri)).ok();
+        let mut action = String::new();
+        let mut value = String::new();
+        if let Some(u) = parsed {
+            for (k, v) in u.query_pairs() {
+                if k == "action" {
+                    action = v.into_owned();
+                } else if k == "value" {
+                    value = v.into_owned();
+                }
+            }
+        }
+        if action.is_empty() {
+            return plain_response(StatusCode::BAD_REQUEST, "Missing action");
+        }
+        let msg = serde_json::json!({ "type": "trigger", "action": action, "value": value }).to_string();
+        state.broadcast(&msg, None, None).await;
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            msg,
+        )
+            .into_response();
     }
     if method != Method::POST {
         return plain_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
