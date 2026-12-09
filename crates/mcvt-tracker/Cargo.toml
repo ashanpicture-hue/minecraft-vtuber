@@ -7,10 +7,12 @@ description = "Cross-platform native webcam capture and low-latency face/pose tr
 [features]
 default = []
 onnx = ["dep:ort"]
+mediapipe = ["dep:mediapipe"]
 
 [dependencies]
 futures-util = "0.3"
 glam = "0.29"
+mediapipe = { git = "https://github.com/nikicat/mediapipe-rs", optional = true }
 nokhwa = { version = "0.10", features = ["input-native"] }
 ort = { version = "2.0.0-rc.10", optional = true, default-features = false, features = ["load-dynamic", "ndarray"] }
 serde = { version = "1", features = ["derive"] }

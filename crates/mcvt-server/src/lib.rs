@@ -296,7 +296,8 @@ async fn api_trigger(
         if action.is_empty() {
             return plain_response(StatusCode::BAD_REQUEST, "Missing action");
         }
-        let msg = serde_json::json!({ "type": "trigger", "action": action, "value": value }).to_string();
+        let msg =
+            serde_json::json!({ "type": "trigger", "action": action, "value": value }).to_string();
         state.broadcast(&msg, None, None).await;
         return (
             StatusCode::OK,
@@ -573,6 +574,18 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                         entry.role = role;
                     }
                 }
+                if role == ClientRole::Tracker {
+                    if let Ok(saved) = fs::read_to_string(state.state_file()).await {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(&saved) {
+                            let init_msg =
+                                serde_json::json!({ "type": "state", "state": parsed }).to_string();
+                            let clients = state.clients.read().await;
+                            if let Some(entry) = clients.get(&id) {
+                                let _ = entry.tx.send(init_msg);
+                            }
+                        }
+                    }
+                }
                 state.announce_overlays().await;
             }
             "state" => {
@@ -600,8 +613,11 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                 state
                     .broadcast(&raw_text, Some(id), Some(ClientRole::Overlay))
                     .await;
+                state
+                    .broadcast(&raw_text, Some(id), Some(ClientRole::Tracker))
+                    .await;
             }
-            "pose" | "camera" | "trigger" => {
+            "pose" | "camera" | "trigger" | "cameras" => {
                 let sender_role = {
                     let clients = state.clients.read().await;
                     clients.get(&id).map(|c| c.role)
@@ -616,6 +632,19 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                         state.broadcast(&raw_text, Some(id), None).await;
                     }
                     _ => {}
+                }
+            }
+            "calibrate" | "tracker_config" => {
+                let is_control = {
+                    let clients = state.clients.read().await;
+                    clients
+                        .get(&id)
+                        .is_some_and(|c| c.role == ClientRole::Control)
+                };
+                if is_control {
+                    state
+                        .broadcast(&raw_text, Some(id), Some(ClientRole::Tracker))
+                        .await;
                 }
             }
             _ => {}

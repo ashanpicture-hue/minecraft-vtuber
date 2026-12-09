@@ -1,3 +1,4 @@
+use crate::arms::ArmsOutput;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
@@ -115,6 +116,8 @@ pub struct AvatarPose {
     pub talk: f64,
     pub t: f64,
     pub lost: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arms: Option<ArmsOutput>,
 }
 
 impl Default for AvatarPose {
@@ -131,6 +134,7 @@ impl Default for AvatarPose {
             talk: 0.0,
             t: 0.0,
             lost: false,
+            arms: None,
         }
     }
 }
@@ -169,10 +173,10 @@ impl PoseFilter {
             suspect: 0,
             rejected: false,
             last_seq: -1,
-            f_yaw: OneEuroFilter::new(1.5, 0.08, 1.0),
-            f_pitch: OneEuroFilter::new(1.5, 0.08, 1.0),
-            f_roll: OneEuroFilter::new(1.5, 0.06, 1.0),
-            f_lean: OneEuroFilter::new(1.2, 0.04, 1.0),
+            f_yaw: OneEuroFilter::new(0.85, 0.035, 1.0),
+            f_pitch: OneEuroFilter::new(0.85, 0.035, 1.0),
+            f_roll: OneEuroFilter::new(0.85, 0.025, 1.0),
+            f_lean: OneEuroFilter::new(0.75, 0.02, 1.0),
         }
     }
 
@@ -274,6 +278,10 @@ impl PoseFilter {
         self.pose.head_roll = self.f_roll.filter(target[2], dt);
         self.pose.lean = self.f_lean.filter(target[3], dt);
         &self.pose
+    }
+
+    pub fn last_good_raw(&self) -> Option<RawTracking> {
+        self.last_raw
     }
 }
 

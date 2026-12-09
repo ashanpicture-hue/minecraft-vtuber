@@ -212,7 +212,11 @@ export function buildGui(app) {
 
   // ================= TAB 1: TRACK =================
   const tSecCam = section(panes.track, 'Camera & Calibration');
-  app.deviceCtrl = addSelect(tSecCam, s.tracking, 'deviceId', 'Camera', { 'Default camera': '' }, () => { save(); if (app.tracker.running) app.startCamera(); });
+  app.deviceCtrl = addSelect(tSecCam, s.tracking, 'deviceId', 'Camera', { 'Default camera': '' }, () => {
+    save();
+    if (app.tracker.running) app.startCamera();
+    else if (/^\d+$/.test(String(s.tracking.deviceId))) app.link?.send({ type: 'tracker_config', camera: Number(s.tracking.deviceId) });
+  });
   addButton(tSecCam, 'Calibrate Neutral Pose', () => app.calibrate(), 'primary');
   addSwitch(tSecCam, s.tracking, 'showPreview', 'Show webcam preview', () => { app.applyScene(); save(); });
   addSelect(tSecCam, s.tracking, 'overlay', 'Tracking overlay', { 'Face outline': 'contours', 'Full mesh': 'mesh', 'Points': 'points', 'Off': 'off' }, save);

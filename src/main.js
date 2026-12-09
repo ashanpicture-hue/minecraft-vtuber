@@ -101,6 +101,11 @@ class App {
       if (m.type === 'overlays') { this.overlays = m.count; this.obsStatus?.(); }
       if (m.type === 'closed') { this.overlays = 0; this.obsStatus?.(); }
       if (m.type === 'pose' && !this.tracker.running) { this.nativePose = m; this.nativePoseAt = performance.now(); }
+      if (m.type === 'cameras' && !this.tracker.running && Array.isArray(m.devices)) {
+        const opts = {};
+        m.devices.forEach((d) => { opts[`Rust: ${d.name}`] = String(d.index); });
+        if (Object.keys(opts).length) this.deviceCtrl.options(opts);
+      }
       if (m.type === 'trigger') this.handleTrigger(m);
       return;
     }
@@ -189,6 +194,13 @@ class App {
     pose.arms = this.armFilter.update(this.tracker.running ? this.tracker.poseImage : null, this.tracker.poseWorld, this.settings, dt);
     if (!this.tracker.running && this.nativePose && now - (this.nativePoseAt || 0) < 500) {
       for (const k of ['headYaw', 'headPitch', 'headRoll', 'lean', 'blinkL', 'blinkR']) pose[k] = this.nativePose[k] ?? pose[k];
+      if (this.nativePose.arms) {
+        for (const side of ['left', 'right']) {
+          const src = this.nativePose.arms[side], dst = pose.arms[side];
+          if (!src) continue;
+          dst.q.fromArray(src.q); dst.qe.fromArray(src.qe); dst.w = src.w; dst.seen = src.seen;
+        }
+      }
       this.status('Native Rust tracker active', 'ok', true);
     }
     if (this.tracker.running) {
@@ -534,6 +546,10 @@ class App {
   }
 
   calibrate() {
+    if (!this.tracker.running && this.nativePose) {
+      this.link?.send({ type: 'calibrate' });
+      return this.toast('Calibrated native Rust tracker');
+    }
     const r = this.tracker.raw;
     if (!r) return this.toast('Start the webcam and face the camera first', true);
     this.settings.tracking.neutral = { yaw: r.yaw, pitch: r.pitch, roll: r.roll, x: r.x, y: r.y };

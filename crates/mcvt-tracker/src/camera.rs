@@ -1,8 +1,6 @@
 use nokhwa::{
     pixel_format::RgbFormat,
-    utils::{
-        CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType, Resolution,
-    },
+    utils::{CameraIndex, RequestedFormat, RequestedFormatType},
     Camera,
 };
 
@@ -58,34 +56,10 @@ pub fn list_cameras() -> Result<Vec<CameraDeviceInfo>, String> {
 
 pub fn open_camera(cfg: CaptureConfig) -> Result<Camera, String> {
     let index = CameraIndex::Index(cfg.index);
-    let preferred_mjpeg = CameraFormat::new(
-        Resolution::new(cfg.width, cfg.height),
-        FrameFormat::MJPEG,
-        cfg.fps,
-    );
-    let fallback_yuyv = CameraFormat::new(Resolution::new(640, 480), FrameFormat::YUYV, 30);
-
-    let candidates = [
-        RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(preferred_mjpeg)),
-        RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(fallback_yuyv)),
-        RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution),
-        RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
-    ];
-
-    let mut last_err = String::new();
-    for req in candidates {
-        match Camera::new(index.clone(), req) {
-            Ok(mut cam) => {
-                if let Err(e) = cam.open_stream() {
-                    last_err = format!("failed to start camera stream: {e}");
-                    continue;
-                }
-                return Ok(cam);
-            }
-            Err(e) => {
-                last_err = format!("failed to open camera {}: {e}", cfg.index);
-            }
-        }
-    }
-    Err(last_err)
+    let req = RequestedFormat::new::<RgbFormat>(RequestedFormatType::None);
+    let mut cam =
+        Camera::new(index, req).map_err(|e| format!("failed to open camera {}: {e}", cfg.index))?;
+    cam.open_stream()
+        .map_err(|e| format!("failed to start camera stream: {e}"))?;
+    Ok(cam)
 }

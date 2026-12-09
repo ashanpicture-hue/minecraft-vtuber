@@ -1,3 +1,4 @@
+pub mod emotes;
 pub mod faces;
 pub mod nametag;
 pub mod particles;
