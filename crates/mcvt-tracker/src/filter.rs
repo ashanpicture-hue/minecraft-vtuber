@@ -75,6 +75,7 @@ pub struct NeutralPose {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TrackingSettings {
     pub head_sensitivity: f64,
     pub mirror: bool,

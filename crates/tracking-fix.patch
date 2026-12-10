@@ -1,0 +1,137 @@
+diff --git a/crates/mcvt-server/src/lib.rs b/crates/mcvt-server/src/lib.rs
+index 2180ab6..9a8e5c5 100644
+--- a/crates/mcvt-server/src/lib.rs
++++ b/crates/mcvt-server/src/lib.rs
+@@ -629,7 +629,12 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
+                             .await;
+                     }
+                     Some(ClientRole::Tracker) => {
+-                        state.broadcast(&raw_text, Some(id), None).await;
++                        // Only the control page consumes native tracker output. It merges
++                        // mouth/emotes/expressions and forwards the final pose to overlays.
++                        // Relaying here too made overlays flicker between two sources.
++                        state
++                            .broadcast(&raw_text, Some(id), Some(ClientRole::Control))
++                            .await;
+                     }
+                     _ => {}
+                 }
+diff --git a/crates/mcvt-tracker/src/main.rs b/crates/mcvt-tracker/src/main.rs
+index bcde559..43f0e19 100644
+--- a/crates/mcvt-tracker/src/main.rs
++++ b/crates/mcvt-tracker/src/main.rs
+@@ -139,17 +139,33 @@ async fn main() {
+ 
+     let capture_thread = std::thread::spawn(move || {
+         let mut cur_cam_idx = camera_idx;
+-        let mut cam = match open_camera(CaptureConfig {
+-            index: cur_cam_idx,
+-            width: 640,
+-            height: 480,
+-            fps,
+-        }) {
+-            Ok(c) => c,
+-            Err(e) => {
+-                eprintln!("{e}");
++        // Keep retrying instead of exiting: the camera is often still held by the
++        // browser tab ("Start webcam") or another app (Discord, Zoom, OBS).
++        let mut warned = false;
++        let mut cam = loop {
++            if stop_cap.load(Ordering::Relaxed) {
+                 return;
+             }
++            match open_camera(CaptureConfig {
++                index: cur_cam_idx,
++                width: 640,
++                height: 480,
++                fps,
++            }) {
++                Ok(c) => break c,
++                Err(e) => {
++                    if !warned {
++                        eprintln!(
++                            "Could not open camera {cur_cam_idx}: {e}\n  \
++                             The camera is probably in use. Stop the browser webcam \
++                             (control page -> Face tracking -> Stop webcam) or close the \
++                             other app. Retrying every 2s..."
++                        );
++                        warned = true;
++                    }
++                    std::thread::sleep(Duration::from_secs(2));
++                }
++            }
+         };
+         let mut backend: Box<dyn TrackerBackend> = select_backend(model_path.as_deref());
+         let mut filter = PoseFilter::new();
+@@ -192,8 +208,19 @@ async fn main() {
+                         println!("Switched to camera {cur_cam_idx}");
+                     }
+                     Err(e) => {
+-                        eprintln!("Failed to switch to camera {next_idx}: {e}");
+-                        return;
++                        eprintln!("Failed to switch to camera {next_idx}: {e}; staying on {cur_cam_idx}");
++                        match open_camera(CaptureConfig {
++                            index: cur_cam_idx,
++                            width: 640,
++                            height: 480,
++                            fps,
++                        }) {
++                            Ok(old_cam) => cam = old_cam,
++                            Err(e) => {
++                                eprintln!("Could not reopen camera {cur_cam_idx}: {e}");
++                                return;
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -360,6 +387,7 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
+ }
+ 
+ fn select_backend(model_path: Option<&str>) -> Box<dyn TrackerBackend> {
++    #[allow(unused_variables)]
+     let face_task = Path::new("models/face_landmarker.task");
+     #[cfg(all(feature = "mediapipe", feature = "onnx"))]
+     if face_task.exists() {
+diff --git a/src/main.js b/src/main.js
+index 3369063..5b9a6c4 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -90,7 +90,10 @@ class App {
+     // Load the tracking model in the background so the page appears immediately.
+     this.trackerReady = this.tracker.init().then(() => this.applyArms()).catch((e) => { console.error(e); this.status(`Face tracking failed to load: ${e.message}`, 'err'); throw e; });
+     // Turn the webcam/mic back on if they were on last time.
+-    if (this.settings.tracking.autoStart || new URLSearchParams(location.search).has('autostart')) this.startCamera();
++    if (this.settings.tracking.autoStart || new URLSearchParams(location.search).has('autostart')) {
++      // Give a running Rust tracker a moment to announce itself before grabbing the webcam.
++      setTimeout(() => { if (!this.nativePose) this.startCamera(); }, 1500);
++    }
+     if (this.settings.audio.autoStart) this.startMic();
+   }
+ 
+@@ -100,7 +103,15 @@ class App {
+       if (m.type === 'open') this.pushState(true);              // (re)connected: make sure the server is current
+       if (m.type === 'overlays') { this.overlays = m.count; this.obsStatus?.(); }
+       if (m.type === 'closed') { this.overlays = 0; this.obsStatus?.(); }
+-      if (m.type === 'pose' && !this.tracker.running) { this.nativePose = m; this.nativePoseAt = performance.now(); }
++      if (m.type === 'pose') {
++        this.nativePose = m; this.nativePoseAt = performance.now();
++        // The browser and the Rust tracker can't share one webcam. When native poses
++        // arrive, release the browser camera so the two don't fight over it.
++        if (this.tracker.running) {
++          this.stopCamera();
++          this.toast('Native Rust tracker connected: browser webcam stopped so it can use the camera');
++        }
++      }
+       if (m.type === 'cameras' && !this.tracker.running && Array.isArray(m.devices)) {
+         const opts = {};
+         m.devices.forEach((d) => { opts[`Rust: ${d.name}`] = String(d.index); });
+@@ -193,7 +204,7 @@ class App {
+     let pose = this.filter.update(this.tracker.running ? this.tracker.raw : null, this.settings, dt, now, this.tracker.seq);
+     pose.arms = this.armFilter.update(this.tracker.running ? this.tracker.poseImage : null, this.tracker.poseWorld, this.settings, dt);
+     if (!this.tracker.running && this.nativePose && now - (this.nativePoseAt || 0) < 500) {
+-      for (const k of ['headYaw', 'headPitch', 'headRoll', 'lean', 'blinkL', 'blinkR']) pose[k] = this.nativePose[k] ?? pose[k];
++      for (const k of ['headYaw', 'headPitch', 'headRoll', 'lean', 'blinkL', 'blinkR', 'lost']) pose[k] = this.nativePose[k] ?? pose[k];
+       if (this.nativePose.arms) {
+         for (const side of ['left', 'right']) {
+           const src = this.nativePose.arms[side], dst = pose.arms[side];

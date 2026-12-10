@@ -17,6 +17,7 @@ pub enum ArmAim {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ArmSettings {
     pub enabled: bool,
     pub elbows: bool,
@@ -25,6 +26,7 @@ pub struct ArmSettings {
     pub depth: f32,
     pub hand_twist: bool,
     pub twist_amount: f32,
+    #[serde(rename = "twistOffset")]
     pub twist_offset_deg: f32,
     pub smoothing: f32,
     pub min_visibility: f32,

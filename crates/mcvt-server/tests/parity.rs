@@ -179,6 +179,7 @@ async fn ws_relay_and_state_persistence_parity() {
         serde_json::from_str(&ov_ws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
     assert_eq!(relayed, state_msg);
 
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     let saved = tokio::fs::read_to_string(root.join("data/state.json"))
         .await
         .unwrap();

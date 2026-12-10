@@ -2,7 +2,7 @@ use axum::{
     body::Body,
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        DefaultBodyLimit, State,
+        DefaultBodyLimit, Request, State,
     },
     http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
@@ -14,23 +14,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs::{self, File},
     io::AsyncWriteExt,
-    sync::{mpsc, RwLock},
+    sync::{mpsc, watch, RwLock},
 };
 use tokio_util::io::ReaderStream;
+use tower::ServiceExt;
+use tower_http::{services::ServeDir, trace::TraceLayer};
 use url::Url;
 
 pub const MAX_BACKGROUND_BYTES: usize = 200_000_000;
 pub const MAX_WS_PAYLOAD_BYTES: usize = 32_000_000;
+const WS_QUEUE_CAPACITY: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClientRole {
@@ -42,7 +45,7 @@ enum ClientRole {
 
 struct ClientEntry {
     role: ClientRole,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<Arc<str>>,
 }
 
 pub struct AppState {
@@ -51,18 +54,37 @@ pub struct AppState {
     pub port: u16,
     clients: RwLock<HashMap<usize, ClientEntry>>,
     next_id: AtomicUsize,
+    state_tx: watch::Sender<Option<String>>,
 }
 
 impl AppState {
     pub async fn new(root: PathBuf, port: u16) -> std::io::Result<Arc<Self>> {
         let data = root.join("data");
         fs::create_dir_all(&data).await?;
+        let (state_tx, mut state_rx) = watch::channel::<Option<String>>(None);
+        let state_file = data.join("state.json");
+        let tmp_file = data.join("state.json.tmp");
+
+        // Debounced background state writer (at most once per 500 ms).
+        tokio::spawn(async move {
+            while state_rx.changed().await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let latest = state_rx.borrow_and_update().clone();
+                if let Some(json) = latest {
+                    if fs::write(&tmp_file, json).await.is_ok() {
+                        let _ = fs::rename(&tmp_file, &state_file).await;
+                    }
+                }
+            }
+        });
+
         Ok(Arc::new(Self {
             root,
             data,
             port,
             clients: RwLock::new(HashMap::new()),
             next_id: AtomicUsize::new(1),
+            state_tx,
         }))
     }
 
@@ -78,7 +100,7 @@ impl AppState {
         self.data.join("background.json")
     }
 
-    async fn broadcast(&self, msg: &str, except: Option<usize>, role: Option<ClientRole>) {
+    async fn broadcast(&self, msg: Arc<str>, except: Option<usize>, role: Option<ClientRole>) {
         let clients = self.clients.read().await;
         for (&id, entry) in clients.iter() {
             if except == Some(id) {
@@ -89,7 +111,7 @@ impl AppState {
                     continue;
                 }
             }
-            let _ = entry.tx.send(msg.to_owned());
+            let _ = entry.tx.try_send(Arc::clone(&msg));
         }
     }
 
@@ -103,8 +125,10 @@ impl AppState {
 
     async fn announce_overlays(&self) {
         let count = self.overlay_count().await;
-        let msg = serde_json::json!({ "type": "overlays", "count": count }).to_string();
-        self.broadcast(&msg, None, Some(ClientRole::Control)).await;
+        let msg: Arc<str> = serde_json::json!({ "type": "overlays", "count": count })
+            .to_string()
+            .into();
+        self.broadcast(msg, None, Some(ClientRole::Control)).await;
     }
 }
 
@@ -117,6 +141,7 @@ struct BgMeta {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
+    let serve_dir = ServeDir::new(&state.root);
     Router::new()
         .route("/ws", get(ws_handler))
         .route("/api/health", get(api_health))
@@ -129,7 +154,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/background",
             any(api_background).layer(DefaultBodyLimit::max(MAX_BACKGROUND_BYTES + 1024)),
         )
-        .fallback(any(static_handler))
+        .fallback(any(move |state, method, headers, uri| {
+            static_handler(state, method, headers, uri, serve_dir.clone())
+        }))
+        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
@@ -164,68 +192,6 @@ fn plain_response(status: StatusCode, body: &'static str) -> Response {
         .into_response()
 }
 
-fn mime_for_path(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json" | "map") => "application/json",
-        Some("png") => "image/png",
-        Some("svg") => "image/svg+xml",
-        Some("wasm") => "application/wasm",
-        Some("ttf") => "font/ttf",
-        Some("task") => "application/octet-stream",
-        _ => "application/octet-stream",
-    }
-}
-
-async fn serve_file(path: &Path, content_type: &str) -> Response {
-    let Ok(meta) = fs::metadata(path).await else {
-        return plain_response(StatusCode::NOT_FOUND, "Not found");
-    };
-    if !meta.is_file() {
-        return plain_response(StatusCode::NOT_FOUND, "Not found");
-    }
-    let Ok(file) = File::open(path).await else {
-        return plain_response(StatusCode::NOT_FOUND, "Not found");
-    };
-    let stream = ReaderStream::new(file);
-    let body = Body::from_stream(stream);
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, meta.len())
-        .header(header::CACHE_CONTROL, "no-cache")
-        .body(body)
-        .unwrap_or_else(|_| plain_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
-}
-
-async fn api_defaults() -> Response {
-    let body = serde_json::json!({
-        "model": mcvt_core::settings::ModelSettings::default(),
-        "nametag": mcvt_core::settings::NametagSettings::default(),
-    })
-    .to_string();
-    json_ok(body)
-}
-
-async fn api_cameras() -> Response {
-    let body =
-        serde_json::to_string(mcvt_core::scene::CAMERA_PRESETS).unwrap_or_else(|_| "[]".into());
-    json_ok(body)
-}
-
-async fn api_presets() -> Response {
-    let body =
-        serde_json::to_string(mcvt_core::scene::LIGHTING_PRESETS).unwrap_or_else(|_| "[]".into());
-    json_ok(body)
-}
-
 fn json_ok(body: String) -> Response {
     (
         StatusCode::OK,
@@ -238,22 +204,55 @@ fn json_ok(body: String) -> Response {
         .into_response()
 }
 
-async fn api_health(State(state): State<Arc<AppState>>) -> Response {
-    let body = serde_json::json!({
-        "ok": true,
-        "engine": "rust",
-        "overlays": state.overlay_count().await,
-    })
-    .to_string();
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body,
+async fn serve_raw_file(path: &Path, content_type: &str) -> Response {
+    let Ok(meta) = fs::metadata(path).await else {
+        return plain_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    if !meta.is_file() {
+        return plain_response(StatusCode::NOT_FOUND, "Not found");
+    }
+    let Ok(file) = File::open(path).await else {
+        return plain_response(StatusCode::NOT_FOUND, "Not found");
+    };
+    let body = Body::from_stream(ReaderStream::new(file));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, meta.len())
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(body)
+        .unwrap_or_else(|_| plain_response(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
+}
+
+async fn api_defaults() -> Response {
+    json_ok(
+        serde_json::json!({
+            "model": mcvt_core::settings::ModelSettings::default(),
+            "nametag": mcvt_core::settings::NametagSettings::default(),
+        })
+        .to_string(),
     )
-        .into_response()
+}
+
+async fn api_cameras() -> Response {
+    json_ok(serde_json::to_string(mcvt_core::scene::CAMERA_PRESETS).unwrap_or_else(|_| "[]".into()))
+}
+
+async fn api_presets() -> Response {
+    json_ok(
+        serde_json::to_string(mcvt_core::scene::LIGHTING_PRESETS).unwrap_or_else(|_| "[]".into()),
+    )
+}
+
+async fn api_health(State(state): State<Arc<AppState>>) -> Response {
+    json_ok(
+        serde_json::json!({
+            "ok": true,
+            "engine": "rust",
+            "overlays": state.overlay_count().await,
+        })
+        .to_string(),
+    )
 }
 
 async fn api_state(
@@ -267,47 +266,17 @@ async fn api_state(
     if method != Method::GET {
         return plain_response(StatusCode::METHOD_NOT_ALLOWED, "");
     }
-    serve_file(&state.state_file(), "application/json").await
+    serve_raw_file(&state.state_file(), "application/json").await
 }
 
 async fn api_trigger(
     State(state): State<Arc<AppState>>,
     method: Method,
-    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
     if !allowed_origin(&headers, state.port, false) {
         return plain_response(StatusCode::FORBIDDEN, "Forbidden");
-    }
-    if method == Method::GET {
-        let parsed = Url::parse(&format!("http://x{}", uri)).ok();
-        let mut action = String::new();
-        let mut value = String::new();
-        if let Some(u) = parsed {
-            for (k, v) in u.query_pairs() {
-                if k == "action" {
-                    action = v.into_owned();
-                } else if k == "value" {
-                    value = v.into_owned();
-                }
-            }
-        }
-        if action.is_empty() {
-            return plain_response(StatusCode::BAD_REQUEST, "Missing action");
-        }
-        let msg =
-            serde_json::json!({ "type": "trigger", "action": action, "value": value }).to_string();
-        state.broadcast(&msg, None, None).await;
-        return (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "application/json"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            msg,
-        )
-            .into_response();
     }
     if method != Method::POST {
         return plain_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
@@ -319,8 +288,8 @@ async fn api_trigger(
         return plain_response(StatusCode::BAD_REQUEST, "Expected JSON object");
     };
     obj.insert("type".to_string(), Value::String("trigger".to_string()));
-    let msg = Value::Object(obj.clone()).to_string();
-    state.broadcast(&msg, None, None).await;
+    let msg: Arc<str> = val.to_string().into();
+    state.broadcast(msg, None, None).await;
     (
         StatusCode::NO_CONTENT,
         [(header::CACHE_CONTROL, "no-store")],
@@ -356,7 +325,7 @@ async fn api_background(
             let Ok(meta) = serde_json::from_str::<BgMeta>(&raw) else {
                 return plain_response(StatusCode::NOT_FOUND, "No background");
             };
-            serve_file(&state.bg_file(), &meta.content_type).await
+            serve_raw_file(&state.bg_file(), &meta.content_type).await
         }
         Method::PUT => {
             let content_type = headers
@@ -414,10 +383,13 @@ async fn api_background(
                 updated,
             };
             if let Ok(json) = serde_json::to_string(&meta) {
-                let _ = fs::write(state.bg_meta(), json).await;
+                let meta_tmp = state.data.join("background.json.tmp");
+                if fs::write(&meta_tmp, json).await.is_ok() {
+                    let _ = fs::rename(&meta_tmp, state.bg_meta()).await;
+                }
             }
             state
-                .broadcast(r#"{"type":"background"}"#, None, None)
+                .broadcast(Arc::from(r#"{"type":"background"}"#), None, None)
                 .await;
             (
                 StatusCode::NO_CONTENT,
@@ -429,7 +401,7 @@ async fn api_background(
             let _ = fs::remove_file(state.bg_file()).await;
             let _ = fs::remove_file(state.bg_meta()).await;
             state
-                .broadcast(r#"{"type":"background"}"#, None, None)
+                .broadcast(Arc::from(r#"{"type":"background"}"#), None, None)
                 .await;
             (
                 StatusCode::NO_CONTENT,
@@ -446,67 +418,39 @@ async fn static_handler(
     method: Method,
     headers: HeaderMap,
     uri: Uri,
+    serve_dir: ServeDir,
 ) -> Response {
     if let Some(resp) = check_write_origin(&method, &headers, state.port) {
         return resp;
     }
-    let raw_path = uri.path();
-    let decoded = percent_decode(raw_path);
-    let url_path = match decoded.as_str() {
-        "/" | "/overlay" | "/overlay/" => "/index.html",
-        p => p,
+    let path = uri.path();
+    if path.starts_with("/data/") || path.contains("..") {
+        return plain_response(
+            if path.contains("..") {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            if path.contains("..") {
+                "Forbidden"
+            } else {
+                "Not found"
+            },
+        );
+    }
+    let target_uri: Uri = match path {
+        "/" | "/overlay" | "/overlay/" => "/index.html".parse().unwrap_or(uri),
+        _ => uri,
     };
-    if url_path.starts_with("/data/") {
-        return plain_response(StatusCode::NOT_FOUND, "Not found");
+    let req = Request::builder()
+        .method(method)
+        .uri(target_uri)
+        .body(Body::empty())
+        .unwrap_or_else(|_| Request::new(Body::empty()));
+    match serve_dir.oneshot(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, "Static serve error"),
     }
-
-    let Some(file_path) = resolve_safe_path(&state.root, url_path) else {
-        return plain_response(StatusCode::FORBIDDEN, "Forbidden");
-    };
-    serve_file(&file_path, mime_for_path(&file_path)).await
-}
-
-fn percent_decode(input: &str) -> String {
-    let mut out = Vec::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn resolve_safe_path(root: &Path, url_path: &str) -> Option<PathBuf> {
-    let rel = url_path.trim_start_matches('/');
-    let mut resolved = root.to_path_buf();
-    for comp in Path::new(rel).components() {
-        match comp {
-            Component::Normal(part) => resolved.push(part),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    if resolved == root {
-        return None;
-    }
-    Some(resolved)
 }
 
 async fn ws_handler(
@@ -523,7 +467,7 @@ async fn ws_handler(
 
 async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<Arc<str>>(WS_QUEUE_CAPACITY);
     {
         let mut clients = state.clients.write().await;
         clients.insert(
@@ -538,11 +482,17 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
     let (mut sender, mut receiver) = socket.split();
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if sender.send(Message::Text(msg.into())).await.is_err() {
+            if sender
+                .send(Message::Text(msg.as_ref().into()))
+                .await
+                .is_err()
+            {
                 break;
             }
         }
     });
+
+    let mut role = ClientRole::Unknown;
 
     while let Some(Ok(msg)) = receiver.next().await {
         let raw_text = match msg {
@@ -563,7 +513,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
 
         match msg_type {
             "hello" => {
-                let role = match val.get("role").and_then(|v| v.as_str()) {
+                role = match val.get("role").and_then(|v| v.as_str()) {
                     Some("overlay") => ClientRole::Overlay,
                     Some("tracker") => ClientRole::Tracker,
                     _ => ClientRole::Control,
@@ -577,11 +527,13 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                 if role == ClientRole::Tracker {
                     if let Ok(saved) = fs::read_to_string(state.state_file()).await {
                         if let Ok(parsed) = serde_json::from_str::<Value>(&saved) {
-                            let init_msg =
-                                serde_json::json!({ "type": "state", "state": parsed }).to_string();
+                            let init_msg: Arc<str> =
+                                serde_json::json!({ "type": "state", "state": parsed })
+                                    .to_string()
+                                    .into();
                             let clients = state.clients.read().await;
                             if let Some(entry) = clients.get(&id) {
-                                let _ = entry.tx.send(init_msg);
+                                let _ = entry.tx.try_send(init_msg);
                             }
                         }
                     }
@@ -589,13 +541,7 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                 state.announce_overlays().await;
             }
             "state" => {
-                let is_control = {
-                    let clients = state.clients.read().await;
-                    clients
-                        .get(&id)
-                        .is_some_and(|c| c.role == ClientRole::Control)
-                };
-                if !is_control {
+                if role != ClientRole::Control {
                     continue;
                 }
                 let Some(inner_state) = val.get("state") else {
@@ -605,60 +551,50 @@ async fn handle_ws(socket: WebSocket, state: Arc<AppState>) {
                     continue;
                 }
                 if let Ok(json) = serde_json::to_string(inner_state) {
-                    let tmp = state.data.join("state.json.tmp");
-                    if fs::write(&tmp, json).await.is_ok() {
-                        let _ = fs::rename(&tmp, state.state_file()).await;
-                    }
+                    let _ = state.state_tx.send(Some(json));
                 }
+                let shared: Arc<str> = raw_text.into();
                 state
-                    .broadcast(&raw_text, Some(id), Some(ClientRole::Overlay))
+                    .broadcast(Arc::clone(&shared), Some(id), Some(ClientRole::Overlay))
                     .await;
                 state
-                    .broadcast(&raw_text, Some(id), Some(ClientRole::Tracker))
+                    .broadcast(shared, Some(id), Some(ClientRole::Tracker))
                     .await;
             }
             "pose" | "camera" | "trigger" | "cameras" => {
-                let sender_role = {
-                    let clients = state.clients.read().await;
-                    clients.get(&id).map(|c| c.role)
-                };
-                match sender_role {
-                    Some(ClientRole::Control) => {
+                let shared: Arc<str> = raw_text.into();
+                match role {
+                    ClientRole::Control => {
                         state
-                            .broadcast(&raw_text, Some(id), Some(ClientRole::Overlay))
+                            .broadcast(shared, Some(id), Some(ClientRole::Overlay))
                             .await;
                     }
-                    Some(ClientRole::Tracker) => {
-                        state.broadcast(&raw_text, Some(id), None).await;
+                    ClientRole::Tracker => {
+                        // Only the control page consumes native tracker output. It merges
+                        // mouth/emotes/expressions and forwards the final pose to overlays.
+                        // Relaying here too made overlays flicker between two sources.
+                        state
+                            .broadcast(shared, Some(id), Some(ClientRole::Control))
+                            .await;
                     }
                     _ => {}
                 }
             }
-            "calibrate" | "tracker_config" => {
-                let is_control = {
-                    let clients = state.clients.read().await;
-                    clients
-                        .get(&id)
-                        .is_some_and(|c| c.role == ClientRole::Control)
-                };
-                if is_control {
-                    state
-                        .broadcast(&raw_text, Some(id), Some(ClientRole::Tracker))
-                        .await;
-                }
+            "calibrate" | "tracker_config" if role == ClientRole::Control => {
+                state
+                    .broadcast(raw_text.into(), Some(id), Some(ClientRole::Tracker))
+                    .await;
             }
             _ => {}
         }
     }
 
-    let was_overlay = {
+    {
         let mut clients = state.clients.write().await;
-        clients
-            .remove(&id)
-            .is_some_and(|c| c.role == ClientRole::Overlay)
-    };
+        clients.remove(&id);
+    }
     send_task.abort();
-    if was_overlay {
+    if role == ClientRole::Overlay {
         state.announce_overlays().await;
     }
 }

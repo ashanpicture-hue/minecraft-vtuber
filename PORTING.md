@@ -18,5 +18,6 @@
 
 ## Cross-Platform Notes
 - `server.js` and `src/` remain intact as the frontend/OBS overlay and reference implementation during cut-over.
+- `crates/mcvt-core` houses the pure-Rust domain logic (settings, skin parser, expression compositor, greedy-meshed voxel builder, nametag math, particles, presets, emotes) for `mcvt-server` and future native (`wgpu`/WASM) rendering.
 - To run on macOS/Linux: `./start.sh` (or `cargo run --release -p mcvt-server`).
 - To list cameras natively: `cargo run -p mcvt-tracker -- --list-cameras`.

@@ -1,9 +1,18 @@
+use anyhow::Context;
 use mcvt_server::{router, AppState};
 use std::net::SocketAddr;
 use tokio::net::TcpListener;
+use tracing::info;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "mcvt_server=info,tower_http=warn".into()),
+        )
+        .init();
+
     let port: u16 = std::env::var("PORT")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -12,22 +21,21 @@ async fn main() {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let state = AppState::new(root, port)
         .await
-        .expect("failed to initialize data directory");
+        .context("failed to initialize data directory")?;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = TcpListener::bind(addr)
         .await
-        .unwrap_or_else(|e| panic!("failed to bind {addr}: {e}"));
+        .with_context(|| format!("port {port} in use, is another copy running?"))?;
 
-    println!("\n  Minecraft VTuber running (Rust)");
-    println!("    Control page (open in Chrome/Edge):  http://localhost:{port}");
-    println!("    OBS Browser Source URL:              http://localhost:{port}/overlay");
-    println!("  (Ctrl+C to stop)\n");
+    info!("Minecraft VTuber running (Rust) on http://localhost:{port}");
+    info!("OBS Browser Source URL: http://localhost:{port}/overlay");
 
     axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .expect("server error");
+        .context("server error")?;
+    Ok(())
 }
 
 async fn shutdown_signal() {

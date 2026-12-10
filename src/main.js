@@ -90,7 +90,10 @@ class App {
     // Load the tracking model in the background so the page appears immediately.
     this.trackerReady = this.tracker.init().then(() => this.applyArms()).catch((e) => { console.error(e); this.status(`Face tracking failed to load: ${e.message}`, 'err'); throw e; });
     // Turn the webcam/mic back on if they were on last time.
-    if (this.settings.tracking.autoStart || new URLSearchParams(location.search).has('autostart')) this.startCamera();
+    if (this.settings.tracking.autoStart || new URLSearchParams(location.search).has('autostart')) {
+      // Give a running Rust tracker a moment to announce itself before grabbing the webcam.
+      setTimeout(() => { if (!this.nativePose) this.startCamera(); }, 1500);
+    }
     if (this.settings.audio.autoStart) this.startMic();
   }
 
@@ -100,7 +103,15 @@ class App {
       if (m.type === 'open') this.pushState(true);              // (re)connected: make sure the server is current
       if (m.type === 'overlays') { this.overlays = m.count; this.obsStatus?.(); }
       if (m.type === 'closed') { this.overlays = 0; this.obsStatus?.(); }
-      if (m.type === 'pose' && !this.tracker.running) { this.nativePose = m; this.nativePoseAt = performance.now(); }
+      if (m.type === 'pose') {
+        this.nativePose = m; this.nativePoseAt = performance.now();
+        // The browser and the Rust tracker can't share one webcam. When native poses
+        // arrive, release the browser camera so the two don't fight over it.
+        if (this.tracker.running) {
+          this.stopCamera();
+          this.toast('Native Rust tracker connected: browser webcam stopped so it can use the camera');
+        }
+      }
       if (m.type === 'cameras' && !this.tracker.running && Array.isArray(m.devices)) {
         const opts = {};
         m.devices.forEach((d) => { opts[`Rust: ${d.name}`] = String(d.index); });
@@ -192,8 +203,8 @@ class App {
     this.freshTrack = false;
     let pose = this.filter.update(this.tracker.running ? this.tracker.raw : null, this.settings, dt, now, this.tracker.seq);
     pose.arms = this.armFilter.update(this.tracker.running ? this.tracker.poseImage : null, this.tracker.poseWorld, this.settings, dt);
-    if (!this.tracker.running && this.nativePose && now - (this.nativePoseAt || 0) < 500) {
-      for (const k of ['headYaw', 'headPitch', 'headRoll', 'lean', 'blinkL', 'blinkR']) pose[k] = this.nativePose[k] ?? pose[k];
+    if (!this.tracker.running && this.nativePose && now - (this.nativePoseAt || 0) < 2500) {
+      for (const k of ['headYaw', 'headPitch', 'headRoll', 'lean', 'blinkL', 'blinkR', 'lost']) pose[k] = this.nativePose[k] ?? pose[k];
       if (this.nativePose.arms) {
         for (const side of ['left', 'right']) {
           const src = this.nativePose.arms[side], dst = pose.arms[side];

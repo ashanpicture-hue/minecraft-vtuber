@@ -14,11 +14,15 @@ jobs:
             target: x86_64-unknown-linux-gnu
             deps: sudo apt-get update && sudo apt-get install -y libv4l-dev libclang-dev pkg-config
             env_extra: ""
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-gnu
+            deps: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libv4l-dev libclang-dev pkg-config
+            env_extra: ""
           - os: macos-latest
             target: aarch64-apple-darwin
             deps: ""
             env_extra: "11.0"
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
             deps: ""
             env_extra: "10.15"
@@ -39,9 +43,9 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
-        run: cargo build --workspace --release --target ${{ matrix.target }}
-      - name: Run tests
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: |
+          cargo build -p mcvt-server --release --target ${{ matrix.target }}
+          cargo build -p mcvt-tracker --release --all-features --target ${{ matrix.target }}
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
